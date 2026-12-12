@@ -2,7 +2,6 @@ import SwiftUI
 
 struct SessionBoard: View {
     @ObservedObject var store: SessionStore
-    @State private var query = ""
     @State private var filter = "All"
     @State private var selected = Set<String>()
     @State private var selecting = false
@@ -13,17 +12,19 @@ struct SessionBoard: View {
     @State private var effort = ""
     @State private var question = ""
     @State private var answer: String?
-    @State private var assistantMatches: [AgentSession] = []
+    @State private var lookup: ChatLookupResponse?
+    @State private var sideChatParent: AgentSession?
+    @State private var revealedClosedID: String?
     @State private var choosingFolder = false
     @State private var groupingSnapshots: [SessionActionSnapshot] = []
     @State private var groupingSessions: [AgentSession] = []
     @State private var selectionSnapshots: [String: SessionActionSnapshot] = [:]
     @Environment(\.colorScheme) private var appearance
     private var visible: [AgentSession] {
-        store.sessions.filter { (filter == "All" || (filter == "Attention" ? $0.status.needsAttention : $0.status == .inProgress)) && $0.matches(query) }
+        store.sessions.filter { (filter == "All" || (filter == "Attention" ? $0.status.needsAttention : $0.status == .inProgress)) }
     }
     private var groups: [SessionGroup] {
-        SessionGrouping.expandedGroups(SessionGrouping.groups(sessions: visible, mode: store.viewMode, organization: store.organization, query: query, filtering: filter != "All"), collapsedFolderIDs: collapsedFolders, revealingMatches: !query.isEmpty || filter != "All")
+        SessionGrouping.expandedGroups(SessionGrouping.groups(sessions: visible, mode: store.viewMode, organization: store.organization, filtering: filter != "All"), collapsedFolderIDs: collapsedFolders, revealingMatches: filter != "All")
     }
     private var surface: Color { appearance == .dark ? Color(red: 0.10, green: 0.17, blue: 0.15) : Color(red: 0.96, green: 0.95, blue: 0.90) }
     var body: some View {
@@ -32,11 +33,6 @@ struct SessionBoard: View {
             assistant
             navigation
             if store.viewMode != .recentlyClosed {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Find a chat or what it’s working on…", text: $query).textFieldStyle(.plain)
-                    Button(selecting ? "Done" : "Select") { selecting.toggle(); selected.removeAll() }
-                }.padding(12).background(.quaternary.opacity(0.35), in: Capsule())
                 filters
             }
             if selecting && store.viewMode != .recentlyClosed {
@@ -51,16 +47,19 @@ struct SessionBoard: View {
                     }.disabled(selected.isEmpty)
                 }.font(.caption)
             }
+            if store.viewMode == .recentlyClosed && revealedClosedID != nil {
+                Button("Show all recently closed chats") { revealedClosedID = nil }
+            }
             ScrollView {
                 LazyVStack(spacing: 12) {
                     if store.viewMode == .recentlyClosed {
-                        ClosedHistoryView(entries: store.history.entries, organization: store.organization, onResume: { store.resume($0) }, onOpenProject: { chat in
+                        ClosedHistoryView(entries: revealedClosedID.map { id in store.history.entries.filter { $0.id == id } } ?? store.history.entries, organization: store.organization, onResume: { store.resume($0) }, onOpenProject: { chat in
                             if case .ssh(let alias) = chat.source, let url = RemoteHost(alias: alias).projectURL(path: chat.workingDirectory) { NSWorkspace.shared.open(url) }
                         })
-                    } else if visible.isEmpty && !(store.viewMode == .folders && !store.organization.folders.isEmpty && query.isEmpty && filter == "All") {
+                    } else if visible.isEmpty && !(store.viewMode == .folders && !store.organization.folders.isEmpty && filter == "All") {
                         VStack(spacing: 12) {
                             Text(store.sessions.isEmpty ? "Start Claude or Codex in a terminal to see your chats." : "No chats match these filters.")
-                            if !store.sessions.isEmpty { Button("Clear filters") { query = ""; filter = "All" } }
+                            if !store.sessions.isEmpty { Button("Clear filters") { filter = "All" } }
                         }.foregroundStyle(.secondary).padding(32)
                     } else {
                         ForEach(groups) { group in
@@ -74,7 +73,7 @@ struct SessionBoard: View {
                                     }
                                 } else { Text(group.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
                             }
-                            if group.folderID.map({ !collapsedFolders.contains($0) }) ?? true || !query.isEmpty || filter != "All" {
+                            if group.folderID.map({ !collapsedFolders.contains($0) }) ?? true || filter != "All" {
                                 ForEach(group.sessions) { session in card(session) }
                             }
                         }
@@ -83,7 +82,7 @@ struct SessionBoard: View {
             }
             footer
         }
-        .padding(22).padding(.top, 12)
+        .padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 14)
         .background(surface.opacity(0.88)).background(.ultraThinMaterial)
         .tint(appearance == .dark ? Color.mint : Color(red: 0.12, green: 0.35, blue: 0.27))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -113,9 +112,12 @@ struct SessionBoard: View {
             }, cancel: {})
         }
         .onChange(of: store.viewMode) { mode in if mode == .recentlyClosed { selected.removeAll(); selecting = false } }
-        .onChange(of: query) { _ in pruneSelection() }
-        .onChange(of: filter) { _ in pruneSelection() }
-        .onChange(of: store.sessions) { _ in pruneSelection() }
+        .onChange(of: filter) { _ in pruneSelection(); sideChatParent = nil }
+        .onChange(of: selecting) { value in if value { sideChatParent = nil } }
+        .onChange(of: store.sessions) { _ in
+            pruneSelection()
+            if let parent = sideChatParent, !store.sessions.contains(where: { SessionActionSnapshot(parent).matches($0) }) { sideChatParent = nil }
+        }
     }
     private var masthead: some View {
         HStack(spacing: 14) {
@@ -125,6 +127,9 @@ struct SessionBoard: View {
                 Text("\(store.sessions.count) sessions · \(store.sessions.filter { $0.status == .inProgress }.count) working · \(store.sessions.filter { $0.status.needsAttention }.count) to check").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if store.viewMode != .recentlyClosed {
+                BoardToolbarAction(title: selecting ? "Done selecting chats" : "Select chats", symbol: selecting ? "xmark" : "checkmark.circle", isActive: selecting) { selecting.toggle(); selected.removeAll(); selectionSnapshots.removeAll() }
+            }
             FolderNavigation(organization: store.organization) { store.objectWillChange.send() }
         }
     }
@@ -132,16 +137,37 @@ struct SessionBoard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "sparkles")
-                TextField("Find a chat by its current work…", text: $question)
+                TextField("Ask which chat you’re looking for…", text: $question)
                     .textFieldStyle(.plain).onSubmit { localAnswer() }
-                Text(selected.isEmpty ? "\(store.sessions.count) all live" : "\(selected.count) selected").font(.caption).foregroundStyle(.secondary)
+                Text(selected.isEmpty ? "Live + recently closed" : "\(selected.count) selected").font(.caption).foregroundStyle(.secondary)
                 Button(action: localAnswer) { Image(systemName: "arrow.up.circle.fill").font(.title2) }.buttonStyle(.plain)
             }.padding(14).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 18))
             if let answer { Text(answer).font(.caption).textSelection(.enabled).lineLimit(5) }
-            ForEach(assistantMatches) { match in
-                Button { store.activate(match) } label: {
-                    Label(match.displayedTitle, systemImage: match.provider.symbol).font(.caption).lineLimit(1)
-                }.buttonStyle(.plain)
+            if let lookup {
+                HStack {
+                    Text(lookup.message).font(.caption).textSelection(.enabled)
+                    Spacer()
+                    Button("New question") { self.lookup = nil; answer = nil; question = "" }
+                }
+                if !lookup.candidates.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(lookup.candidates) { match in
+                                Button { openMatch(match) } label: {
+                                    HStack(alignment: .top) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(match.title).font(.subheadline).lineLimit(2)
+                                            Text(match.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                            Text(match.statusLabel).font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text(match.state).font(.caption.weight(.semibold)).padding(5).background(.quaternary, in: Capsule())
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }.buttonStyle(.plain)
+                            }
+                        }.padding(4)
+                    }.frame(maxHeight: 170)
+                }
             }
         }
     }
@@ -177,7 +203,11 @@ struct SessionBoard: View {
     private func count(_ item: String) -> Int {
         store.sessions.filter { item == "All" || (item == "Attention" ? $0.status.needsAttention : $0.status == .inProgress) }.count
     }
+    @ViewBuilder
     private func card(_ session: AgentSession) -> some View {
+        if let parent = sideChatParent, SessionActionSnapshot(parent).matches(session), !selecting {
+            InlineSideChatCard(parent: parent, store: store) { sideChatParent = nil }
+        } else {
         SessionCard(session: session, selecting: selecting, checked: selected.contains(session.processKey), activate: {
             if selecting {
                 if !selected.insert(session.processKey).inserted { selected.remove(session.processKey); selectionSnapshots.removeValue(forKey: session.processKey) }
@@ -185,7 +215,10 @@ struct SessionBoard: View {
             } else { store.activate(session) }
         }, rename: { store.setLabels(session, name: $0) }, editModel: {
             editing = session; model = session.displayedModel ?? ""; effort = session.displayedEffort ?? ""
-        }, fork: { store.fork(session) }, close: { closing = session })
+        }, fork: { store.fork(session) }, close: { closing = session }, sideChats: {
+            withAnimation(.easeInOut(duration: 0.18)) { sideChatParent = session }
+        })
+        }
     }
     private func pruneSelection() {
         selected.formIntersection(Set(visible.map(\.processKey)))
@@ -195,15 +228,21 @@ struct SessionBoard: View {
         }
         selectionSnapshots = selectionSnapshots.filter { selected.contains($0.key) }
     }
+    private func openMatch(_ match: ChatLookupCandidate) {
+        switch match {
+        case .live(let session): store.activate(session)
+        case .closed(let chat):
+            guard store.history.entries.contains(where: { $0 == chat }) else { answer = "That history entry changed or expired. Ask again."; return }
+            revealedClosedID = chat.id; store.viewMode = .recentlyClosed
+        }
+    }
     private func localAnswer() {
-        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let request = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !request.isEmpty else { return }
+        guard request.count <= 4000 else { answer = "Use at most 4,000 characters."; return }
         let scope = store.sessions.filter { selected.isEmpty || selected.contains($0.processKey) }
-        guard (1...50).contains(scope.count), question.count <= 4000 else { answer = "Choose 1–50 chats and a request of at most 4,000 characters."; return }
-        let words = question.split(whereSeparator: \.isWhitespace).filter { !["find","a","chat","chats","about","related","tickets","the","to","please"].contains($0.lowercased()) }.joined(separator: " ")
-        let summarizing = question.lowercased().contains("summariz")
-        let matches = summarizing ? scope : scope.filter { $0.matches(words) }
-        assistantMatches = Array(matches.prefix(10))
-        answer = matches.isEmpty ? "No matching chats in the available context." : matches.prefix(10).map { $0.displayedTitle + ": " + ($0.workSummary ?? $0.preview ?? $0.workingDirectory) }.joined(separator: "\n")
+        lookup = ChatFinder().find(question: request, live: scope, closed: selected.isEmpty ? store.history.entries : [], organization: store.organization, previous: lookup?.needsClarification == true ? lookup?.candidates : nil)
+        answer = nil; question = ""
     }
 }
 
@@ -216,6 +255,7 @@ private struct SessionCard: View {
     let editModel: () -> Void
     let fork: () -> Void
     let close: () -> Void
+    let sideChats: () -> Void
     @State private var editing = false
     @State private var name = ""
     @FocusState private var focused: Bool
@@ -244,6 +284,7 @@ private struct SessionCard: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 16) {
                 HStack(spacing: 4) { Circle().fill(color).frame(width: 6, height: 6); Text(session.status.rawValue).font(.system(size: 10, weight: .semibold)) }.padding(7).background(.quaternary, in: Capsule())
+                if !selecting { Button("Side chats", action: sideChats).font(.caption).buttonStyle(.borderless) }
                 if selecting { Image(systemName: checked ? "checkmark.circle.fill" : "circle") }
                 else if session.source.isLocal {
                     HStack { Button(action: fork) { Image(systemName: "arrow.triangle.branch") }.help("Fork chat"); Button(action: close) { Image(systemName: "xmark") }.help("Close agent…") }.buttonStyle(.borderless)
@@ -253,7 +294,10 @@ private struct SessionCard: View {
             .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 2).fill(session.provider == .codex ? Color.cyan : Color.orange).frame(width: 3).padding(.vertical, 10) }
             .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.primary.opacity(0.16)) }
             .contentShape(Rectangle()).onTapGesture(perform: activate)
-            .contextMenu { if !selecting { Button("Edit Model & Effort…", action: editModel) } }
+            .contextMenu { if !selecting {
+                Button("Edit Model & Effort…", action: editModel)
+                Button("Side chats", action: sideChats)
+            } }
     }
     private func save() { rename(name); editing = false }
 }

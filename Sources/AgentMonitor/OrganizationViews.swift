@@ -131,37 +131,13 @@ struct FolderNavigation: View {
     let organization: SessionOrganization
     let changed: () -> Void
     @State private var creating = false
-    @State private var parentPath = ""
-    @State private var renaming: SessionFolder?
-    @State private var removing: SessionFolder?
     var body: some View {
-        Menu {
-            Button("New folder…") { parentPath = ""; creating = true }
-            ForEach(organization.folders.sorted { (organization.folderPath($0.id) ?? "") < (organization.folderPath($1.id) ?? "") }) { folder in
-                Menu(organization.folderPath(folder.id) ?? folder.name) {
-                    Button("Create subfolder…") { parentPath = (organization.folderPath(folder.id) ?? folder.name) + "/"; creating = true }
-                    Button("Rename…") { renaming = folder }
-                    Button("Remove folder tree…", role: .destructive) { removing = folder }
-                }
-            }
-        } label: { Label("New folder", systemImage: "folder.badge.plus") }
+        BoardToolbarAction(title: "New folder", symbol: "folder.badge.plus") { creating = true }
         .sheet(isPresented: $creating) {
-            FolderNameEditor(title: "New folder", initial: parentPath, placeholder: "Work/Exports") { path in
+            FolderNameEditor(title: "New folder", initial: "", placeholder: "Work/Exports") { path in
                 _ = try organization.createFolder(path: path); changed()
             }
         }
-        .sheet(item: $renaming) { folder in
-            FolderNameEditor(title: "Rename folder", initial: folder.name, placeholder: "Folder name") { name in
-                try organization.renameFolder(folder.id, name: name); changed()
-            }
-        }
-        .alert("Remove folder tree?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
-            Button("Cancel", role: .cancel) { removing = nil }
-            Button("Remove folders", role: .destructive) {
-                if let folder = removing { organization.removeFolder(folder.id); changed() }
-                removing = nil
-            }
-        } message: { Text("Chats in this folder and its subfolders become Unfiled. Their processes and files stay unchanged.") }
     }
 }
 
@@ -234,7 +210,6 @@ struct ClosedHistoryView: View {
     let organization: SessionOrganization
     let onResume: (ClosedChat) -> Void
     let onOpenProject: (ClosedChat) -> Void
-    @State private var query = ""
     private struct HistoryGroup: Identifiable {
         let id: String
         let title: String
@@ -244,7 +219,6 @@ struct ClosedHistoryView: View {
         var result: [HistoryGroup] = []
         for chat in entries.enumerated().sorted(by: { $0.element.closedAt == $1.element.closedAt ? $0.offset < $1.offset : $0.element.closedAt > $1.element.closedAt }).map(\.element) {
             let path = chat.folderID.flatMap { organization.folderPath($0) }
-            guard chat.matches(query, folderPath: path) else { continue }
             let id = path != nil ? "folder:\(chat.folderID!.uuidString)" : chat.source.key + ":" + chat.workingDirectory
             let title = path ?? [chat.source.hostLabel, chat.workingDirectory].compactMap { $0 }.joined(separator: " · ")
             if let index = result.firstIndex(where: { $0.id == id }) { result[index].chats.append(chat) }
@@ -254,10 +228,8 @@ struct ClosedHistoryView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Search recently closed chats…", text: $query).textFieldStyle(.roundedBorder)
             if groups.isEmpty {
-                Text(entries.isEmpty ? "No observed closures yet." : "No recently closed chats match your search.").foregroundStyle(.secondary).padding()
-                if !query.isEmpty { Button("Clear search") { query = "" } }
+                Text("No observed closures yet.").foregroundStyle(.secondary).padding()
             }
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: 8) {

@@ -62,6 +62,7 @@ struct SessionMetadataLoader {
     static func applyCodex(_ thread: [String: Any], to session: inout AgentSession) {
         // Heuristic metadata is display-only: the original verification flag is never upgraded.
         if !session.identityVerified { session.providerSessionID = thread["id"] as? String }
+        session.parentSessionID = session.identityVerified ? ((thread["parentThreadId"] as? String) ?? (thread["forkedFromId"] as? String)) : nil
         session.providerTitle = SessionTextPolicy.meaningfulTitle(thread["name"] as? String, directory: session.workingDirectory)
         session.preview = thread["preview"] as? String
         session.model = thread["model"] as? String

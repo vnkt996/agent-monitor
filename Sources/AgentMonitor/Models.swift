@@ -43,6 +43,7 @@ struct AgentSession: Identifiable, Equatable, Sendable {
     var terminalHost: TerminalHost = .unknown
     var providerSessionID: String?
     var identityVerified = false
+    var parentSessionID: String?
     var providerTitle: String?
     var terminalTitle: String?
     var taskTitle: String?

@@ -10,6 +10,9 @@ final class SessionStore: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     let organization: SessionOrganization
     let history: SessionHistory
+    let sideChats = SessionSideChats()
+    private let focusSession: (AgentSession) async throws -> Void
+    private let revalidateSideChat: (CodexSideThread, String) async throws -> CodexSideThread
     private let preferences: SessionPreferences
     private var identity = SessionIdentityState()
     private var statuses = SessionStatusReducer()
@@ -21,7 +24,11 @@ final class SessionStore: ObservableObject {
     private var sourceGenerations: [SessionSource: UInt64] = [:]
     private var selectedProcess: String?
 
-    init(defaults: UserDefaults = .standard, startsAutomatically: Bool = true) {
+    init(defaults: UserDefaults = .standard, startsAutomatically: Bool = true,
+         focusSession: @escaping (AgentSession) async throws -> Void = { try await FocusController().activate($0) },
+         revalidateSideChat: @escaping (CodexSideThread, String) async throws -> CodexSideThread = { try await CodexSideChatLoader().revalidate(target: $0, parentID: $1) }) {
+        self.focusSession = focusSession
+        self.revalidateSideChat = revalidateSideChat
         preferences = SessionPreferences(defaults: defaults)
         organization = SessionOrganization(defaults: defaults)
         history = SessionHistory(defaults: defaults)
@@ -93,6 +100,7 @@ final class SessionStore: ObservableObject {
         selectedProcess = selected
         let retained = sessions.filter { $0.source != observation.source }
         sessions = stableSort(retained + next)
+        sideChats.observe(sessions)
         lastUpdated = observation.observedAt
         preferences.defaults.set(recency, forKey: "sessionLastUsedAt")
         if shouldChime { NSSound(named: "Tink")?.play() }
@@ -113,7 +121,7 @@ final class SessionStore: ObservableObject {
         statuses.acknowledge(processKey: current.processKey)
         sessions = stableSort(sessions.map { row in var copy = row; if row.processKey == current.processKey { copy.lastAccessedAt = now; if copy.status == .reviewRequested { copy.status = .ready } }; return copy })
         preferences.defaults.set(recency, forKey: "sessionLastUsedAt")
-        Task { do { try await FocusController().activate(current) } catch { errorMessage = error.localizedDescription } }
+        Task { do { try await focusSession(current) } catch { errorMessage = error.localizedDescription } }
     }
     func setLabels(_ session: AgentSession, name: String? = nil, model: String? = nil, effort: String? = nil) {
         guard let index = sessions.firstIndex(where: { SessionActionSnapshot(session).matches($0) }) else { errorMessage = "This chat changed or closed."; return }
@@ -130,6 +138,7 @@ final class SessionStore: ObservableObject {
         let launchedAt = Date()
         let existing = Set(sessions.map(\.processKey))
         let tty = try await ForkController().fork(session)
+        sideChats.recordFork(parent: session, tty: tty, launchedAt: launchedAt, existingProcessKeys: existing)
         if let folderID = organization.folderID(for: session) { organization.addForkReceipt(ForkReceipt(provider: session.provider, tty: tty, launchedAt: launchedAt, folderID: folderID, existingProcessKeys: existing)) }
     } catch { errorMessage = error.localizedDescription } } }
     func group(_ snapshots: [SessionActionSnapshot], folderID: UUID?, newPath: String?) throws {
@@ -142,5 +151,21 @@ final class SessionStore: ObservableObject {
         let args = chat.provider == .codex ? ["codex", "resume", id] : ["claude", "--resume", id]
         _ = try await ForkController().launch(directory: chat.workingDirectory, arguments: args, preferITerm: chat.terminalHost == .iterm2)
     } catch { errorMessage = error.localizedDescription } } }
+    func openAttachedSideChat(_ target: CodexSideThread, parent: AgentSession, ownerID: String) async throws {
+        guard let current = sessions.first(where: { SessionActionSnapshot(parent).matches($0) }),
+              current.providerSessionID == ownerID, current.source.isLocal, current.provider == .codex else {
+            throw CommandError.failed("The main chat changed or closed. Open Side chats again.")
+        }
+        _ = try await revalidateSideChat(target, ownerID)
+        guard sessions.contains(where: { SessionActionSnapshot(parent).matches($0) && $0.providerSessionID == ownerID }) else {
+            throw CommandError.failed("The main chat changed while loading. Open Side chats again.")
+        }
+        // Native pane selection has no external Codex control API. Focus only the
+        // validated owning terminal; never resume the side thread in another terminal.
+        guard let main = sessions.first(where: { SessionActionSnapshot(parent).matches($0) }) else {
+            throw CommandError.failed("The main chat changed. Open Side chats again.")
+        }
+        activate(main)
+    }
     func close(_ session: AgentSession) { Task { do { try await SessionController().terminate(session); await refresh() } catch { errorMessage = error.localizedDescription } } }
 }

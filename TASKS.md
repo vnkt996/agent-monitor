@@ -2,7 +2,7 @@
 
 Prepared 2026-12-12 from [SPEC.md](SPEC.md), product baseline **0.13.1**.
 
-Spec SHA-256: `acf20815e61e42f529ce17992ac9e3c638760e627d36f0419308aea41c8e4d8e`.
+Spec SHA-256: `57a8fa1c088f80de93e4e6f6c71d435013c2646c8e4a9ff49261dc0ea8afafea`.
 
 ## Starting point and scope
 
@@ -78,6 +78,8 @@ User-confirmed decisions: build from scratch, no existing preferences or legacy 
 | T24 | In progress | Local app builds; complete verifier stops at missing XCTest before packaging. No packaged-app runtime acceptance checks completed. |
 
 See [the feature audit](docs/feature-audit.md) for evidence and blockers. This checkpoint does not certify the full spec. Continue with missing local acceptance details, T12–T13/T18, and T19–T21 after making XCTest available; preserve existing module contracts and tests.
+
+GitHub follow-up: the user pushed the initial implementation to `vnkt996/agent-monitor`. `main` tracks `origin/main` at `ff73430`, verified locally with zero commits ahead/behind. The missing-upstream setup blocker is resolved; XCTest and runtime-release checks remain pending.
 
 ## Dependency schedule
 
@@ -562,3 +564,27 @@ integration instructions, and blocked runtime checks. Do not mark unrun checks p
 ```
 
 Release evidence belongs in the feature audit. Task completion, a supported API, a successful compiler invocation, and a real runtime pass are separate facts.
+
+## Xcode verification follow-up — 2026-12-12
+
+Xcode 27.2 (27B52), Swift 6.4.2 is installed. All 56 XCTest tests and 25 workflow fixtures passed using `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer AGENT_MONITOR_SWIFTPM_DISABLE_SANDBOX=1 ./scripts/verify-app.sh`. This supersedes the earlier missing-XCTest blocker; it does not implement missing features or certify UI/integrations. System xcode-select still points to Command Line Tools and must be switched, or DEVELOPER_DIR supplied per invocation. Packaging results are recorded in the feature audit.
+
+Release packaging in that run was blocked by the execution sandbox at Xcode dsymutil (`Operation not permitted`). No bundle was installed and signature/version checks did not run. Rerun from a normal terminal after selecting Xcode; do not treat the suite pass as a complete release pass.
+
+## Follow-up: direct creation, side chats, and central lookup
+
+User requested direct New folder creation; existing Codex/Claude sessions linked under selected main chats; no Recently closed search field; and main-assistant lookup across live/recently closed chats with explicit lifecycle badges and clarification lists. Implement against FR-019/022/024/025 and AC-026/036/037. New `sessionLinks` preference stores verified association identities only; request context remains in memory. Files: SessionLinks.swift, SideChatChooser.swift, ChatFinder.swift, OrganizationViews.swift, Views.swift, SessionStore.swift. The baseline matrices above cover original 24 FR/36 AC; FR-025 and AC-037 extend that baseline. Tests and updated verification evidence belong in the audit.
+
+Follow-up verification: 81 XCTest tests pass (zero failures), including 8 link-identity and 17 lookup regression cases. Full verification also passed 25 workflow fixtures before hitting the known sandbox dsymutil packaging restriction; UI interaction smoke remains pending. Logs: `.build/chat-improvements-tests.log`, `.build/verification/20261212T211303Z-5284/`.
+
+## Corrected side-chat behavior and simplified header
+
+This supersedes the manual-link interpretation above: Side chats is a read-only single-choice list of available related terminal sessions; choose one to focus its terminal. SessionSideChats.swift uses verified provider parent/fork IDs or returned-TTY fork receipts, not arbitrary manual associations or same-directory guesses. SessionLinks.swift and its eight superseded tests were removed; six relationship/navigation-policy regression tests replace them. No sessionLinks preference is used. The top assistant/lookup is the sole search field; Select remains in the masthead and live status filters remain available. Reduced explicit masthead top padding from 34 to 4 points below the native titlebar safe area. Final suite: 79 XCTest tests pass, zero failures; log `.build/side-chats-tests.log`. Runtime UI/terminal focus and packaging remain separately unverified.
+
+## Native side-pane detection and compact toolbar follow-up
+
+User screenshot demonstrated native Codex attached side panes sharing a TUI process. This supersedes the separate-TTY-only restriction above. CodexSideChatLoader.swift reads bounded read-only attached_thread_parent_id metadata on explicit Side chats lookup. Process-verified owner loads directly; a heuristic daemon owner requires user confirmation of its exact provider ID without changing global identity verification. Attached-only chats revalidate owner/directory and open via exact codex resume in a new terminal; Codex exposes no supported focus-existing-pane command. New BoardToolbarAction.swift supplies matching icon-only Select/Done and New folder actions with tooltips/accessibility labels. 84 XCTest tests pass (5 new metadata-loader cases); read-only live smoke detects and revalidates the screenshot's Check Claude compatibility chat. No model prompt, transcript read, or terminal activation was performed during verification.
+
+## Inline side-chat card and existing-terminal navigation follow-up
+
+Side chats now expands the main card in place: highlighted outer box, compressed main context left, scrollable side choices right, collapse action. The sheet was removed. Native attached selection now validates the relationship and focuses the existing main terminal; the new-terminal exact-resume fallback is removed at the user's request. Selection highlighting is local to the inline card. Exact native-pane switching is still an explicit acceptance gap: Codex CLI 0.177.3 has no external exact-UUID TUI view selection API; private local pane handlers are not a usable bridge. A Codex-side integration or separately validated stateful terminal UI automation is required. Do not guess keystrokes or claim that the chosen tab was selected. 86 XCTest tests pass (including owner focus and stale-owner rejection), 25 workflow fixtures pass; see audit.
